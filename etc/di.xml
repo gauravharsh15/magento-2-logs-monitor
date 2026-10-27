@@ -18,12 +18,14 @@
         </arguments>
     </type>
 
-    <virtualType name="Gaurav\LogMonitor\Model\ResourceModel\Alert\Grid\Collection" type="Magento\Framework\View\Element\UiComponent\DataProvider\SearchResult">
+    <!-- A real class rather than a virtualType: it leaves full_trace out of the
+         grid query (see the class). -->
+    <type name="Gaurav\LogMonitor\Model\ResourceModel\Alert\Grid\Collection">
         <arguments>
             <argument name="mainTable" xsi:type="string">gaurav_logmonitor_alerts</argument>
             <argument name="resourceModel" xsi:type="string">Gaurav\LogMonitor\Model\ResourceModel\Alert</argument>
         </arguments>
-    </virtualType>
+    </type>
 
     <type name="Magento\Framework\View\Element\UiComponent\DataProvider\CollectionFactory">
         <arguments>

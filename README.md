@@ -40,14 +40,14 @@ In most Magento environments, log files are a "dark hole." They grow to gigabyte
 | **Severity filtering** | Parses `channel.LEVEL:` from each entry. A configurable minimum severity (default NOTICE) drops noise; unrecognised formats are tagged `UNKNOWN` and always kept. |
 | **Log-accurate timestamps** | First/last seen come from the log entries themselves (stored in UTC), not from when the scan happened to run. |
 | **Threshold + recurrence-aware alerting** | Emails fire once an error crosses the occurrence threshold, and again if it keeps recurring - at most once per configurable re-alert interval (default 24 h), so a chronic error doesn't fill every hourly email. |
-| **Readable digest emails** | Alerts are sorted by severity, marked NEW or RECURRING with "+N since last alert", capped at 50 per email with an "N more" summary, and show the store URL and server hostname. |
+| **Readable digest emails** | Alerts are sorted by severity, marked NEW or RECURRING with "+N since last alert", capped at 50 per email with an "N more" summary. The subject starts with the store's domain (e.g. `[staging.example.com]`), so production, staging and dev alerts are told apart straight from the inbox; the email also shows the store URL and server hostname. |
 | **Batched, crash-safe writes** | Alerts are written in batches with `INSERT ... ON DUPLICATE KEY UPDATE`, and the file offset is checkpointed after each batch so an interrupted scan doesn't recount what it saved. |
 | **Isolated cron group** | Jobs run in their own `gaurav_logmonitor` cron group, in a separate process, so a long first scan never delays other Magento cron jobs. |
 | **Overlap protection** | A non-blocking lock stops the cron job and the CLI command from scanning at the same time. |
 | **Per-file fault isolation** | A corrupt or unreadable log file is skipped and logged - it doesn't abort the scan for every other file that run. |
 | **Automatic retention cleanup** | A daily job purges alerts that haven't been seen within a configurable retention window. |
 | **Deduplicated admin grid** | Filter/sort by severity, log file, occurrence count, email status, first/last seen; drill into the full stack trace per alert; mass delete. |
-| **Scoped ACL** | Menu, dashboard and settings are gated behind their own admin permissions. Mass delete only accepts POST requests with a form key. |
+| **Scoped ACL** | Menu, dashboard (including the grid's data endpoint) and settings are gated behind their own admin permissions. Mass delete only accepts POST requests with a form key. |
 
 ---
 
@@ -107,7 +107,7 @@ All settings are global (Default Config scope): the scanner runs for the whole s
 1. Skip if disabled or there's no valid recipient (alerts stay pending).
 2. Select every alert where `occurrence_count >= last_notified_count + threshold` and that hasn't been emailed within the re-alert interval.
 3. Count them in SQL and load only the top 50 (by severity, then occurrences since the last email); the rest appear as an "N more" line. A banner warns if the 10,000-alert limit has been reached.
-4. Send to the configured recipients.
+4. Send to the configured recipients. The subject leads with the default store view's domain, e.g. `🚨 [staging.example.com] Log Monitor: 3 error(s) need attention`.
 5. On success, mark all selected alerts notified (in chunks of 1,000 IDs), snapshotting their counts and the time sent.
 6. On failure, log the error; the alerts stay pending and are retried next hour.
 

@@ -1,8 +1,9 @@
-<!--@subject 🚨 Log Monitor: {{var error_count}} error(s) need attention on {{var store_url}} @-->
-<!--@vars {"var store_url":"Store Base URL", "var hostname":"Server Hostname", "var file_size":"Combined Log Size", "var last_modified":"Last Log Write Time", "var error_count":"Alerts In This Email", "var new_count":"New Errors", "var recurring_count":"Recurring Errors", "var alerts_html|raw":"Pre-rendered Alert Rows (HTML)"} @-->
+<!--@subject 🚨 [{{var store_domain}}] Log Monitor: {{var error_count}} error(s) need attention @-->
+<!--@vars {"var store_domain":"Store Domain (identifies the environment)", "var store_url":"Store Base URL", "var hostname":"Server Hostname", "var file_size":"Combined Log Size", "var last_modified":"Last Log Write Time", "var error_count":"Alerts In This Email", "var new_count":"New Errors", "var recurring_count":"Recurring Errors", "var alerts_html|raw":"Pre-rendered Alert Rows (HTML)"} @-->
 <div style="font-family: Arial, sans-serif; max-width: 700px; margin: 0 auto; border: 1px solid #e0e0e0;">
     <div style="background-color: #d84315; padding: 20px; color: white; text-align: center;">
         <h2 style="margin: 0;">🚨 Magento Log Alert</h2>
+        <p style="margin: 8px 0 0 0; font-size: 20px; font-weight: bold;">{{var store_domain}}</p>
         <p style="margin: 5px 0 0 0;">{{var store_url}} &middot; server {{var hostname}}</p>
     </div>
 

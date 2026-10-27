@@ -19,6 +19,10 @@
             </storageConfig>
             <updateUrl path="mui/index/render"/>
         </settings>
+        <!-- The grid loads its rows through mui/index/render, which only checks
+             this resource. Without it any admin, whatever their role, could
+             read every alert there. -->
+        <aclResource>Gaurav_LogMonitor::alerts</aclResource>
         <dataProvider class="Magento\Framework\View\Element\UiComponent\DataProvider\DataProvider" name="logmonitor_alerts_grid_data_source">
             <settings>
                 <requestFieldName>id</requestFieldName>
@@ -51,6 +55,13 @@
     </listingToolbar>
 
     <columns name="logmonitor_alerts_columns">
+        <!-- Row checkboxes. The mass action reads its selection from the column
+             named "ids"; without it Delete fails with a JS error. -->
+        <selectionsColumn name="ids" sortOrder="0">
+            <settings>
+                <indexField>entity_id</indexField>
+            </settings>
+        </selectionsColumn>
         <column name="entity_id" sortOrder="10">
             <settings>
                 <filter>textRange</filter>

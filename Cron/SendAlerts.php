@@ -6,6 +6,7 @@ use Magento\Framework\DB\Select;
 use Magento\Framework\DB\Sql\Expression;
 use Magento\Framework\Mail\Template\TransportBuilder;
 use Magento\Framework\App\Area;
+use Magento\Framework\UrlInterface;
 use Magento\Store\Model\Store;
 use Magento\Store\Model\StoreManagerInterface;
 use Magento\Framework\App\Filesystem\DirectoryList;
@@ -151,9 +152,14 @@ class SendAlerts
             $alertsHtml = $this->buildLimitWarningHtml() . $alertsHtml;
         }
 
+        $store = $this->getDefaultStore();
+        $storeUrl = $this->getStoreUrl($store);
+        $hostname = gethostname() ?: 'unknown';
+
         $templateVars = [
-            'store_url' => $this->getStoreUrl(),
-            'hostname' => gethostname() ?: 'unknown',
+            'store_domain' => $this->getDomain($storeUrl) ?: $hostname,
+            'store_url' => $storeUrl,
+            'hostname' => $hostname,
             'file_size' => round($totalSizeBytes / 1048576, 2) . ' MB (Total)',
             'last_modified' => $latestModified > 0 ? gmdate('Y-m-d H:i:s', $latestModified) . ' UTC' : 'Unknown',
             'error_count' => $total,
@@ -166,7 +172,10 @@ class SendAlerts
         try {
             $transport = $this->transportBuilder
                 ->setTemplateIdentifier('gaurav_logmonitor_alert_template')
-                ->setTemplateOptions(['area' => Area::AREA_ADMINHTML, 'store' => Store::DEFAULT_STORE_ID])
+                ->setTemplateOptions([
+                    'area' => Area::AREA_ADMINHTML,
+                    'store' => $store ? (int)$store->getId() : Store::DEFAULT_STORE_ID,
+                ])
                 ->setTemplateVars($templateVars)
                 ->setFromByScope('general');
 
@@ -346,16 +355,47 @@ HTML;
     }
 
     /**
-     * Base URL of the default store view, so a shared inbox can tell which
-     * environment (production, staging, ...) an alert came from.
+     * The default store view. The email is rendered for it, and its URL tells a
+     * shared inbox which environment (production, staging, ...) sent the alert.
+     *
+     * @return \Magento\Store\Model\Store|null
      */
-    protected function getStoreUrl()
+    protected function getDefaultStore()
     {
         try {
-            $store = $this->storeManager->getDefaultStoreView() ?: $this->storeManager->getStore();
-            return $store->getBaseUrl();
+            return $this->storeManager->getDefaultStoreView() ?: $this->storeManager->getStore();
+        } catch (\Exception $e) {
+            return null;
+        }
+    }
+
+    /**
+     * The store's plain base URL, e.g. "https://staging.example.com/". The
+     * default (link) URL can carry "index.php/" or the store code, and under
+     * cron with URL rewrites off it even ends in "magento/" (from bin/magento).
+     */
+    protected function getStoreUrl($store)
+    {
+        try {
+            return $store ? $store->getBaseUrl(UrlInterface::URL_TYPE_WEB, true) : 'unknown';
         } catch (\Exception $e) {
             return 'unknown';
         }
+    }
+
+    /**
+     * "staging.example.com" (plus the port, if the URL has one), shown at the
+     * start of the subject so the environment is visible in the inbox list.
+     *
+     * @return string|null null when the URL has no host
+     */
+    protected function getDomain($url)
+    {
+        $host = parse_url($url, PHP_URL_HOST);
+        if (!$host) {
+            return null;
+        }
+        $port = parse_url($url, PHP_URL_PORT);
+        return $port ? $host . ':' . $port : $host;
     }
 }
