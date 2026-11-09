@@ -15,10 +15,10 @@ class Config
     const XML_PATH_IGNORE_FILES = 'logmonitor/general/ignore_files';
     const XML_PATH_MIN_SEVERITY = 'logmonitor/general/min_severity';
     const XML_PATH_GROUP_SIMILAR = 'logmonitor/general/group_similar';
-    const XML_PATH_SCAN_ARCHIVES = 'logmonitor/general/scan_archives';
     const XML_PATH_RETENTION_DAYS = 'logmonitor/general/retention_days';
     const XML_PATH_RECIPIENT_EMAILS = 'logmonitor/alerts/recipient_emails';
     const XML_PATH_THRESHOLD = 'logmonitor/alerts/threshold';
+    const XML_PATH_REALERT = 'logmonitor/alerts/realert';
     const XML_PATH_RENOTIFY_HOURS = 'logmonitor/alerts/renotify_hours';
 
     const DEFAULT_MIN_SEVERITY = 'NOTICE';
@@ -86,21 +86,23 @@ class Config
     }
 
     /**
-     * Minimum hours between two emails about the same error. 0 disables the
+     * Whether an error that was already emailed is emailed again when it keeps
+     * happening. Off by default: each error is emailed once, when first seen,
+     * and after that only its count goes up in the admin grid.
+     */
+    public function isRealertEnabled()
+    {
+        return $this->scopeConfig->isSetFlag(self::XML_PATH_REALERT);
+    }
+
+    /**
+     * Minimum hours between two emails about the same error, when re-alerts
+     * are enabled. 0 disables the
      * cooldown, so a recurring error is included in every hourly email.
      */
     public function getRenotifyHours()
     {
         return max(0, (int)$this->scopeConfig->getValue(self::XML_PATH_RENOTIFY_HOURS));
-    }
-
-    /**
-     * Whether to read the unread tail of a log's rotated copy (exception.log.1,
-     * exception.log.1.gz, ...) when the live file is rotated. Off by default.
-     */
-    public function shouldScanArchives()
-    {
-        return $this->scopeConfig->isSetFlag(self::XML_PATH_SCAN_ARCHIVES);
     }
 
     /**

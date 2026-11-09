@@ -32,6 +32,24 @@ class Alert extends AbstractDb
     }
 
     /**
+     * Last Seen of the alert for $hash in $logFile.
+     *
+     * @return string|null UTC "Y-m-d H:i:s", or null if there is no such alert
+     */
+    public function getLastSeenAt($logFile, $hash)
+    {
+        $connection = $this->getConnection();
+        $lastSeenAt = $connection->fetchOne(
+            $connection->select()
+                ->from($this->getMainTable(), ['last_seen_at'])
+                ->where('log_file = ?', $logFile)
+                ->where('error_hash = ?', $hash)
+        );
+
+        return $lastSeenAt === false || $lastSeenAt === null ? null : (string)$lastSeenAt;
+    }
+
+    /**
      * @return int
      */
     public function countAlerts()

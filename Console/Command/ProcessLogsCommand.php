@@ -31,7 +31,8 @@ class ProcessLogsCommand extends Command
                  'reset',
                  'r',
                  InputOption::VALUE_NONE,
-                 'Re-read every log (up to its newest 16 MB). Errors already recorded are counted again.'
+                 'Re-read every log (up to its newest 16 MB). Entries already counted are skipped, so only '
+                 . 'errors missing from the list (e.g. deleted ones) are recorded again.'
              );
 
         parent::configure();
@@ -41,8 +42,8 @@ class ProcessLogsCommand extends Command
     {
         $reset = (bool)$input->getOption('reset');
         if ($reset) {
-            $output->writeln('<comment>Resetting all byte offsets - every log will be re-read (up to its newest 16 MB), '
-                . 'and errors already recorded will have their counts increased again.</comment>');
+            $output->writeln('<comment>Resetting all byte offsets - every log will be re-read (up to its newest 16 MB). '
+                . 'Entries already counted are skipped; errors missing from the list are recorded again.</comment>');
         }
 
         $output->writeln('<info>Starting log scan...</info>');
@@ -74,6 +75,14 @@ class ProcessLogsCommand extends Command
             $stats['entries'],
             $stats['entries'] === 1 ? 'y' : 'ies'
         ));
+
+        if ($stats['already_counted'] > 0) {
+            $output->writeln(sprintf(
+                '<comment>Skipped %d entr%s already counted (not newer than its alert\'s Last Seen).</comment>',
+                $stats['already_counted'],
+                $stats['already_counted'] === 1 ? 'y' : 'ies'
+            ));
+        }
 
         // The per-run safety limits trade completeness for bounded server load;
         // say when they kicked in, so a partial result isn't mistaken for a full one.

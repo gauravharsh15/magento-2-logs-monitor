@@ -65,21 +65,17 @@ class LogReader
 
     /**
      * The saved offset is moved forward after at most this much input, so a
-     * run killed halfway recounts no more than this on the next run.
+     * run killed halfway rereads no more than this on the next run (and the
+     * timestamp check keeps those entries from being counted twice).
      */
     const CHECKPOINT_BYTES = 4194304;
 
     /**
-     * Seeking into a gzip file decompresses everything before the offset.
-     * Past this, recovering a rotated file's tail is skipped.
+     * Alerts whose Last Seen is remembered while one file is read. Past this
+     * the list is cleared, so a file full of distinct messages can't grow it
+     * without bound.
      */
-    const MAX_GZIP_SEEK_BYTES = 268435456;
-
-    /**
-     * Newest rotated copies checked when looking for the one a live file was
-     * rotated into.
-     */
-    const MAX_ROTATED_CANDIDATES = 5;
+    const LAST_SEEN_CACHE_SIZE = 5000;
 
     /**
      * How much of a file's first line identifies it. Comparing it between runs
@@ -100,6 +96,21 @@ class LogReader
      * timestamp, group 2 the level when the line has one.
      */
     const ENTRY_HEADER_PATTERN = '/^\[(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}[^\]]*)\]\s*(?:[\w.\-]*?\.([A-Z]+):)?/';
+
+    /**
+     * Another entry's header in the middle of a line. It shows up when two
+     * writers' entries end up on one line (e.g. on a shared NFS var/log):
+     * 'namespace.[2026-11-02T06:20:25.286453+00:00] report.INFO: ...'.
+     */
+    const EMBEDDED_HEADER_PATTERN = '/\[\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}[^\]]*\]\s*[\w.\-]*\.[A-Z]+:/';
+
+    /**
+     * A log file named with a date (and optionally a time) right before
+     * ".log": exception-2026-11-09.log, payment_20261109.log,
+     * system.2026-11-09-1530.log, exception.log-20261109.log. Group 1 is the
+     * name of the log it belongs to, without ".log".
+     */
+    const DATED_FILE_PATTERN = '/^(.+?)(?:\.log)?[-_.](?:19|20)\d{2}([-_.]?)(?:0[1-9]|1[0-2])\2(?:0[1-9]|[12]\d|3[01])(?:[-_.T]?\d{2}(?:[-_.:]?\d{2}){1,2})?\.log$/';
 
     protected $directoryList;
     protected $fileDriver;
@@ -122,6 +133,12 @@ class LogReader
     protected $bytesLeft = 0;
     protected $deadline = 0;
     protected $stats = [];
+
+    /**
+     * "log|hash" => the alert's Last Seen as it was before the current file
+     * was read, or null if it isn't listed. See isAlreadyCounted().
+     */
+    protected $lastSeen = [];
 
     public function __construct(
         DirectoryList $directoryList,
@@ -166,9 +183,11 @@ class LogReader
         try {
             $this->pending = [];
             $this->pendingBytes = 0;
+            $this->lastSeen = [];
             $this->stats = [
                 'files' => 0,
                 'entries' => 0,
+                'already_counted' => 0,
                 'skipped_bytes' => 0,
                 'deferred_files' => 0,
                 'dropped_errors' => 0,
@@ -223,7 +242,7 @@ class LogReader
     /**
      * Counters from the most recent execute(), for the CLI command's summary.
      *
-     * @return array files, entries, skipped_bytes, deferred_files, dropped_errors
+     * @return array files, entries, already_counted, skipped_bytes, deferred_files, dropped_errors
      */
     public function getLastRunStats()
     {
@@ -250,7 +269,7 @@ class LogReader
                 return;
             }
 
-            $fingerprint = $this->readFingerprint($handle, false);
+            $fingerprint = $this->readFingerprint($handle);
             $lastOffset = $knownOffset;
 
             // A different first line means the file was rotated (moved away or
@@ -265,10 +284,8 @@ class LogReader
                 return;
             }
 
-            if ($rotated && $lastOffset > 0 && $this->config->shouldScanArchives()) {
-                $this->processRotatedTail($filePath, $fileName, $knownFingerprint, $lastOffset);
-            }
-
+            // Rotated copies (exception.log.1, .gz, ...) are never read; the new
+            // file is read from its start.
             if ($forceReset || $rotated || $fileSize < $lastOffset) {
                 $lastOffset = 0;
             }
@@ -284,17 +301,16 @@ class LogReader
 
             if ($fileSize > $startOffset) {
                 $this->stats['files']++;
+                $this->lastSeen = [];
 
                 // Jump directly to the new data. Reading stops at the size measured
                 // above; anything appended meanwhile is picked up next run.
                 fseek($handle, $startOffset);
                 $newOffset = $this->parseLines(
                     $handle,
-                    $fileName,
+                    $this->getLogName($fileName),
                     $startOffset,
                     $fileSize - $startOffset,
-                    false,
-                    true,
                     function ($offset) use ($state) {
                         $state->setLastByteOffset($offset);
                         $this->stateResource->save($state);
@@ -310,117 +326,18 @@ class LogReader
     }
 
     /**
-     * After a rotation, read whatever the rotated copy gained after our last
-     * scan (from $offset to its end), so entries logged in the minutes before
-     * rotation aren't lost.
-     *
-     * The rotated copy is found by its first line rather than its name, so
-     * numbered (exception.log.1), dated (exception.log-20261020) and gzipped
-     * variants all work, and only the unread tail is counted - the part before
-     * $offset was already counted while it was the live file.
-     */
-    protected function processRotatedTail($liveFilePath, $fileName, $fingerprint, $offset)
-    {
-        $rotatedPath = $this->findRotatedCopy($liveFilePath, $fileName, $fingerprint);
-        if ($rotatedPath === null) {
-            $this->logger->warning(
-                "LogMonitor: {$fileName} was rotated, but its rotated copy wasn't found next to it, "
-                . 'so entries written just before rotation may have been missed.'
-            );
-            return;
-        }
-
-        $isGzip = substr($rotatedPath, -3) === '.gz';
-        if ($isGzip && $offset > static::MAX_GZIP_SEEK_BYTES) {
-            $this->logger->info(
-                "LogMonitor: not recovering the end of rotated {$fileName} - it is too far into a gzip file to reach cheaply."
-            );
-            return;
-        }
-
-        $handle = $this->openFile($rotatedPath, $isGzip);
-
-        try {
-            if ($isGzip) {
-                // Decompresses up to $offset (capped above); once per rotation.
-                gzseek($handle, $offset);
-                $start = $offset;
-                $byteLimit = static::MAX_BYTES_PER_FILE;
-            } else {
-                $size = fstat($handle)['size'];
-                $start = max($offset, $size - static::MAX_BYTES_PER_FILE);
-                $this->stats['skipped_bytes'] += max(0, $start - $offset);
-                fseek($handle, $start);
-                $byteLimit = max(0, $size - $start);
-            }
-            $this->parseLines($handle, $fileName, $start, $byteLimit, $isGzip, false);
-        } finally {
-            $this->closeFile($handle, $isGzip);
-        }
-    }
-
-    /**
-     * Find the rotated copy of $fileName (exception.log.1, exception.log.1.gz,
-     * exception.log-20261020, ...) whose first line matches $fingerprint,
-     * checking only the newest few.
-     *
-     * @return string|null
-     */
-    protected function findRotatedCopy($liveFilePath, $fileName, $fingerprint)
-    {
-        $candidates = [];
-        foreach ($this->fileDriver->readDirectory(dirname($liveFilePath)) as $path) {
-            $name = basename($path);
-            $suffix = substr($name, strlen($fileName), 1);
-            if ($name === $fileName || strpos($name, $fileName) !== 0 || ($suffix !== '.' && $suffix !== '-')) {
-                continue;
-            }
-
-            try {
-                if ($this->fileDriver->isFile($path)) {
-                    $candidates[$path] = (int)$this->fileDriver->stat($path)['mtime'];
-                }
-            } catch (\Exception $e) {
-                continue;
-            }
-        }
-
-        arsort($candidates);
-        foreach (array_slice(array_keys($candidates), 0, static::MAX_ROTATED_CANDIDATES) as $path) {
-            $isGzip = substr($path, -3) === '.gz';
-            try {
-                $handle = $this->openFile($path, $isGzip);
-            } catch (\Exception $e) {
-                continue;
-            }
-
-            $matches = $this->readFingerprint($handle, $isGzip) === $fingerprint;
-            $this->closeFile($handle, $isGzip);
-
-            if ($matches) {
-                return $path;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Shared line-by-line parser used by both the live file (positioned via
-     * fseek at a byte offset) and a rotated file's unread tail. Groups each
-     * timestamped line with the stack-trace lines under it and collects the
+     * Read lines from $handle (positioned at byte $offset), group each
+     * timestamped line with the stack-trace lines under it, and collect the
      * result for a batched DB write.
      *
      * @param resource $handle positioned at $offset
-     * @param string $logFile name the alerts are recorded under
-     * @param int $offset uncompressed byte position $handle is at
+     * @param string $logName log the alerts are recorded under, see getLogName()
+     * @param int $offset byte position $handle is at
      * @param int $byteLimit stop after consuming this many bytes
-     * @param bool $isGzip
-     * @param bool $isLive the file may still be being written to
      * @param callable|null $checkpoint called with a safe resume offset as data is written
      * @return int offset of the first byte not consumed
      */
-    protected function parseLines($handle, $logFile, $offset, $byteLimit, $isGzip, $isLive, ?callable $checkpoint = null)
+    protected function parseLines($handle, $logName, $offset, $byteLimit, ?callable $checkpoint = null)
     {
         $endOffset = $offset + $byteLimit;
         $checkpointOffset = $offset;
@@ -428,12 +345,10 @@ class LogReader
         $buffer = '';
         $bufferLines = 0;
 
-        while ($offset < $endOffset
-            && ($line = $isGzip ? gzgets($handle, self::READ_CHUNK_BYTES) : fgets($handle, self::READ_CHUNK_BYTES)) !== false
-        ) {
+        while ($offset < $endOffset && ($line = fgets($handle, self::READ_CHUNK_BYTES)) !== false) {
             // A last line with no newline yet is still being written by the
             // logger. Leave it for the next run instead of consuming half of it.
-            if ($isLive && substr($line, -1) !== "\n" && feof($handle)) {
+            if (substr($line, -1) !== "\n" && feof($handle)) {
                 break;
             }
 
@@ -446,7 +361,7 @@ class LogReader
 
                 // 1. Save the previously buffered multi-line error
                 if ($header !== null) {
-                    $this->collectEntry($logFile, $header, $buffer);
+                    $this->collectEntry($logName, $header, $buffer);
                 }
 
                 // Everything before this line is now collected, so it's a safe
@@ -479,7 +394,7 @@ class LogReader
 
         // Save the very last error block in the file
         if ($header !== null) {
-            $this->collectEntry($logFile, $header, $buffer);
+            $this->collectEntry($logName, $header, $buffer);
         }
         $this->flush();
 
@@ -489,11 +404,11 @@ class LogReader
     /**
      * Fingerprint, deduplicate and queue one log entry for the next batch write.
      *
-     * @param string $logFile
+     * @param string $logName
      * @param array $header ENTRY_HEADER_PATTERN matches for the entry's first line
      * @param string $text the entry: first line plus any trace lines
      */
-    protected function collectEntry($logFile, array $header, $text)
+    protected function collectEntry($logName, array $header, $text)
     {
         $severity = isset($header[2]) && $header[2] !== '' ? $header[2] : Severity::UNKNOWN;
 
@@ -508,10 +423,21 @@ class LogReader
         $firstLine = $newlinePos === false ? $text : substr($text, 0, $newlinePos);
         $message = trim(substr($firstLine, strlen($header[1]) + 2));
 
+        // Two entries run together on one line: keep only the first, so the
+        // error matches its alert instead of becoming a "new" one.
+        if (preg_match(self::EMBEDDED_HEADER_PATTERN, $message, $embedded, PREG_OFFSET_CAPTURE) && $embedded[0][1] > 0) {
+            $message = rtrim(substr($message, 0, $embedded[0][1]));
+        }
+
         $hash = md5($this->groupSimilar ? $this->normalizeForGrouping($message) : $message);
         $seenAt = $this->toUtc($header[1]);
-        $key = $logFile . '|' . $hash;
 
+        if ($this->isAlreadyCounted($logName, $hash, $seenAt)) {
+            $this->stats['already_counted']++;
+            return;
+        }
+
+        $key = $logName . '|' . $hash;
         $this->stats['entries']++;
 
         if (isset($this->pending[$key])) {
@@ -529,7 +455,7 @@ class LogReader
         // existing row just has its count and timestamps updated.
         $trace = $this->truncate(rtrim($text), self::MAX_TRACE_LENGTH, "\n... [truncated]");
         $this->pending[$key] = [
-            'log_file' => $logFile,
+            'log_file' => $logName,
             'error_hash' => $hash,
             'severity' => $severity,
             'error_preview' => $this->truncate($message, self::PREVIEW_LENGTH),
@@ -539,6 +465,33 @@ class LogReader
             'last_seen_at' => $seenAt,
         ];
         $this->pendingBytes += strlen($trace);
+    }
+
+    /**
+     * Whether an entry was already counted: the alert it belongs to is listed
+     * and its Last Seen is not older than the entry. Lines are read again when a
+     * dated copy of a log appears (exception-2026-11-09.log), after a reset, or
+     * after a run that stopped before saving its position; this keeps them from
+     * being added a second time.
+     *
+     * Last Seen is in whole seconds, so a later occurrence within the same
+     * second as the last one counted is taken as counted too - a count can come
+     * out slightly low for an error that repeats within a second, never high.
+     *
+     * Last Seen is looked up once per alert per file and then kept: what this
+     * file adds must not make the file's own later entries look already counted.
+     */
+    protected function isAlreadyCounted($logName, $hash, $seenAt)
+    {
+        $key = $logName . '|' . $hash;
+        if (!array_key_exists($key, $this->lastSeen)) {
+            if (count($this->lastSeen) >= static::LAST_SEEN_CACHE_SIZE) {
+                $this->lastSeen = [];
+            }
+            $this->lastSeen[$key] = $this->alertResource->getLastSeenAt($logName, $hash);
+        }
+
+        return $this->lastSeen[$key] !== null && $seenAt <= $this->lastSeen[$key];
     }
 
     /**
@@ -641,6 +594,17 @@ class LogReader
     }
 
     /**
+     * The log a file's alerts are recorded under. A file named with a date
+     * belongs to the log without it - exception-2026-11-09.log to
+     * exception.log - so an error already listed for that log keeps counting
+     * there instead of being reported as new every time a dated file appears.
+     */
+    protected function getLogName($fileName)
+    {
+        return preg_match(self::DATED_FILE_PATTERN, $fileName, $matches) ? $matches[1] . '.log' : $fileName;
+    }
+
+    /**
      * Log timestamps carry their own offset (Monolog 2+) or are UTC (Magento
      * forces UTC for Monolog 1), and the alert table stores UTC.
      */
@@ -667,48 +631,28 @@ class LogReader
      * MD5 of the file's first line (up to FINGERPRINT_BYTES). Leaves the handle
      * at an arbitrary position - callers seek where they need afterwards.
      */
-    protected function readFingerprint($handle, $isGzip)
+    protected function readFingerprint($handle)
     {
-        if ($isGzip) {
-            gzrewind($handle);
-            $firstLine = gzgets($handle, self::FINGERPRINT_BYTES + 1);
-        } else {
-            rewind($handle);
-            $firstLine = fgets($handle, self::FINGERPRINT_BYTES + 1);
-        }
+        rewind($handle);
+        $firstLine = fgets($handle, self::FINGERPRINT_BYTES + 1);
 
         return $firstLine === false || $firstLine === '' ? '' : md5($firstLine);
     }
 
+    /**
+     * A pattern matches a file by its own name or by the log it belongs to, so
+     * "debug.log" also skips debug-2026-11-09.log.
+     */
     protected function isIgnored($fileName)
     {
+        $names = array_unique([$fileName, $this->getLogName($fileName)]);
         foreach ($this->ignoredFiles as $pattern) {
-            if ($pattern === $fileName || fnmatch($pattern, $fileName)) {
-                return true;
+            foreach ($names as $name) {
+                if ($pattern === $name || fnmatch($pattern, $name)) {
+                    return true;
+                }
             }
         }
         return false;
-    }
-
-    protected function openFile($path, $isGzip)
-    {
-        if (!$isGzip) {
-            return $this->fileDriver->fileOpen($path, 'rb');
-        }
-
-        $handle = function_exists('gzopen') ? @gzopen($path, 'rb') : false;
-        if (!$handle) {
-            throw new \RuntimeException("Unable to open archive: {$path}");
-        }
-        return $handle;
-    }
-
-    protected function closeFile($handle, $isGzip)
-    {
-        if ($isGzip) {
-            gzclose($handle);
-        } else {
-            $this->fileDriver->fileClose($handle);
-        }
     }
 }

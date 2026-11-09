@@ -69,22 +69,22 @@ class SendAlerts
         $connection = $this->resourceConnection->getConnection();
         $alertsTable = $this->resourceConnection->getTableName('gaurav_logmonitor_alerts');
 
-        // 2. Which alerts are due.
-        // Comparing against last_notified_count (not just is_notified=0) means an
-        // error that was already emailed once will re-alert if it recurs at least
-        // $threshold more times, instead of being suppressed forever after the
-        // first notification. Written as an addition rather than
-        // occurrence_count - last_notified_count, which errors out on UNSIGNED
-        // columns if the result would ever be negative.
+        // 2. Which alerts are due: those that happened at least $threshold times
+        // since their last email (since they were first seen, if never emailed).
+        // Written as an addition rather than occurrence_count - last_notified_count,
+        // which errors out on UNSIGNED columns if the result would ever be negative.
         $pendingSelect = $connection->select()
             ->from($alertsTable, [])
             ->where('occurrence_count >= last_notified_count + ?', $this->config->getAlertThreshold());
 
-        // An error that was already emailed only comes back after the re-alert
-        // interval, so one that recurs all day is in one email a day, not every
-        // hourly one.
-        $renotifyHours = $this->config->getRenotifyHours();
-        if ($renotifyHours > 0) {
+        if (!$this->config->isRealertEnabled()) {
+            // Default: an error is emailed once. After that it only counts up in
+            // the admin grid, however often it happens again.
+            $pendingSelect->where('is_notified = 0');
+        } elseif (($renotifyHours = $this->config->getRenotifyHours()) > 0) {
+            // An error that was already emailed only comes back after the re-alert
+            // interval, so one that recurs all day is in one email a day, not every
+            // hourly one.
             $pendingSelect->where(
                 'last_notified_at IS NULL OR last_notified_at <= ?',
                 gmdate('Y-m-d H:i:s', time() - $renotifyHours * 3600)

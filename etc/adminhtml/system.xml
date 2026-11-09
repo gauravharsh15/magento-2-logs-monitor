@@ -23,7 +23,7 @@
 
                 <field id="ignore_files" translate="label comment" type="textarea" sortOrder="20" showInDefault="1" showInWebsite="0" showInStore="0">
                     <label>Ignore Log Files</label>
-                    <comment><![CDATA[Comma-separated file names to skip entirely. Wildcards are allowed, e.g. <code>debug.log, payment_*.log</code>. debug.log is ignored by default because, when debug logging is on, it repeats every entry from system.log and exception.log.]]></comment>
+                    <comment><![CDATA[Comma-separated file names to skip entirely. Wildcards are allowed, e.g. <code>debug.log, payment_*.log</code>. A name also covers its dated files (debug.log also skips debug-2026-11-09.log). debug.log is ignored by default because, when debug logging is on, it repeats every entry from system.log and exception.log.]]></comment>
                 </field>
 
                 <field id="min_severity" translate="label comment" type="select" sortOrder="25" showInDefault="1" showInWebsite="0" showInStore="0">
@@ -36,12 +36,6 @@
                     <label>Group Similar Errors</label>
                     <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
                     <comment>Ignore numbers, IDs, UUIDs, hashes and email addresses when deciding whether two errors are the same, so "Order 1001 failed" and "Order 1002 failed" become one alert. Set to No to group only identical messages. Changing this starts new alert rows for errors already recorded.</comment>
-                </field>
-
-                <field id="scan_archives" translate="label comment" type="select" sortOrder="30" showInDefault="1" showInWebsite="0" showInStore="0">
-                    <label>Recover Entries from Rotated Logs</label>
-                    <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
-                    <comment>If your server rotates log files (e.g. logrotate renaming exception.log to exception.log.1 or exception.log.1.gz), enable this so that when a rotation is detected, the part of the rotated copy written after the last scan is read too. Without it, errors logged in the few minutes before each rotation are missed. Rotated copies must stay in var/log, plain or gzipped.</comment>
                 </field>
 
                 <field id="retention_days" translate="label comment" type="text" sortOrder="40" showInDefault="1" showInWebsite="0" showInStore="0">
@@ -62,13 +56,22 @@
                 <field id="threshold" translate="label comment" type="text" sortOrder="20" showInDefault="1" showInWebsite="0" showInStore="0">
                     <label>Minimum Occurrences Threshold</label>
                     <validate>validate-digits validate-greater-than-zero</validate>
-                    <comment>Only send an email alert if the error has happened this many times (since it was first seen, or since its last email). Default is 1.</comment>
+                    <comment>Only send an email alert once the error has happened this many times (since it was first seen, or, with Email Known Errors Again on, since its last email). Default is 1.</comment>
+                </field>
+
+                <field id="realert" translate="label comment" type="select" sortOrder="25" showInDefault="1" showInWebsite="0" showInStore="0">
+                    <label>Email Known Errors Again</label>
+                    <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
+                    <comment>No (default): each error is emailed once, when it first appears. After that, only its count goes up in System &gt; Log Monitor Alerts. Yes: an error that keeps happening is emailed again, at most once per Re-alert Interval.</comment>
                 </field>
 
                 <field id="renotify_hours" translate="label comment" type="text" sortOrder="30" showInDefault="1" showInWebsite="0" showInStore="0">
                     <label>Re-alert Interval (Hours)</label>
                     <validate>validate-digits validate-zero-or-greater</validate>
                     <comment>An error that was already emailed is only included again after this many hours, and only if it has recurred. Set to 0 to include it in every hourly email while it keeps recurring. New errors are never delayed.</comment>
+                    <depends>
+                        <field id="realert">1</field>
+                    </depends>
                 </field>
             </group>
         </section>
