@@ -18,11 +18,11 @@ In most Magento environments, log files are a "dark hole." They grow to gigabyte
 
 ### 1. Unified Error Dashboard
 ![Admin Dashboard Grid](docs/dashboard.png)
-*A consolidated, searchable view of all unique errors across every .log file in your system. This grid groups thousands of identical errors into single, manageable records.*
+*A consolidated, searchable view of all unique errors across every .log file in your system. This grid groups thousands of identical errors into single, manageable records. Illustration with sample data.*
 
 ### 2. Smart Alert Configuration
 ![Module Configuration Settings](docs/config.png)
-*Easily manage your monitoring settings, define custom email recipients, and set alert thresholds.*
+*Easily manage your monitoring settings, define custom email recipients, and set alert thresholds. Illustration with sample data.*
 
 ---
 
