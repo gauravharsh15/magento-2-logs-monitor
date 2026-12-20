@@ -38,7 +38,7 @@ class ProcessLogsCommand extends Command
         parent::configure();
     }
 
-    protected function execute(InputInterface $input, OutputInterface $output)
+    protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $reset = (bool)$input->getOption('reset');
         if ($reset) {
